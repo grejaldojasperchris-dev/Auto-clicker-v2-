@@ -1,0 +1,865 @@
+// ==UserScript==
+// @name         Floating Dot Auto Clicker & Group Swiper
+// @namespace    https://github.com/your-username/dot-clicker-swiper
+// @version      1.0.0
+// @description  Floating window with ON/OFF toggle, Add Click Dot, draggable dots, group pairing back-and-forth swipe, ungrouped self-click, and per-dot GUI for group, delay/swipe speed, and size.
+// @author       You
+// @match        *://*/*
+// @grant        none
+// @run-at       document-end
+// ==/UserScript==
+
+(function () {
+  'use strict';
+
+  if (window.__DOT_CLICKER_LOADED__) return;
+  window.__DOT_CLICKER_LOADED__ = true;
+
+  // --- State ---
+  const state = {
+    panelOpen: false,
+    active: false, // ON/OFF state of the clicker/swiper
+    defaultDelaySec: 1.0,
+    dots: [], // { id, index, x, y, size, group, delaySec, el, labelEl }
+    nextIndex: 1,
+    activeInspectorDotId: null,
+    runnerTimer: null,
+    swipeAnimId: null,
+    groupSwipeState: {} // groupKey -> { active, running, cancelFn }
+  };
+
+  // --- Styles ---
+  const style = document.createElement('style');
+  style.textContent = `
+    #dc-root {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 2147483646;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    }
+    #dc-root * {
+      box-sizing: border-box;
+    }
+    #dc-lines-svg {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      pointer-events: none;
+      z-index: 2147483645;
+    }
+    .dc-pointer-events {
+      pointer-events: auto;
+    }
+
+    /* Main Toggle Button */
+    #dc-main-toggle {
+      position: fixed;
+      top: 16px;
+      right: 16px;
+      z-index: 2147483647;
+      padding: 8px 14px;
+      border-radius: 999px;
+      border: 1px solid rgba(255,255,255,0.2);
+      background: #18181b;
+      color: #f4f4f5;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      cursor: pointer;
+      box-shadow: 0 6px 20px rgba(0,0,0,0.35);
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    #dc-main-toggle .dc-status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #71717a;
+    }
+    #dc-main-toggle.is-on .dc-status-dot {
+      background: #22c55e;
+      box-shadow: 0 0 8px #22c55e;
+    }
+
+    /* Floating Control Window */
+    #dc-window {
+      position: fixed;
+      top: 58px;
+      right: 16px;
+      width: 256px;
+      background: rgba(24, 24, 27, 0.96);
+      color: #f4f4f5;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 12px;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
+      backdrop-filter: blur(8px);
+      display: none;
+      flex-direction: column;
+      overflow: hidden;
+      z-index: 2147483647;
+    }
+    #dc-window.open {
+      display: flex;
+    }
+    #dc-window-header {
+      padding: 10px 12px;
+      background: rgba(39, 39, 42, 0.9);
+      border-bottom: 1px solid rgba(255,255,255,0.08);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      cursor: grab;
+      user-select: none;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    #dc-window-header:active {
+      cursor: grabbing;
+    }
+    #dc-window-body {
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      font-size: 12px;
+    }
+    .dc-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .dc-label {
+      color: #d4d4d8;
+      font-weight: 500;
+    }
+    .dc-input {
+      width: 84px;
+      padding: 5px 8px;
+      border-radius: 6px;
+      border: 1px solid rgba(255,255,255,0.18);
+      background: #09090b;
+      color: #fff;
+      font-size: 12px;
+    }
+    .dc-btn {
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid rgba(255,255,255,0.14);
+      background: #27272a;
+      color: #fff;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, transform 0.08s ease;
+    }
+    .dc-btn:hover {
+      background: #3f3f46;
+    }
+    .dc-btn:active {
+      transform: scale(0.99);
+    }
+    .dc-btn-power {
+      background: #16a34a;
+      border-color: #22c55e;
+      color: #fff;
+    }
+    .dc-btn-power:hover {
+      background: #15803d;
+    }
+    .dc-btn-power.running {
+      background: #dc2626;
+      border-color: #ef4444;
+    }
+    .dc-btn-power.running:hover {
+      background: #b91c1c;
+    }
+    .dc-btn-add {
+      background: #2563eb;
+      border-color: #3b82f6;
+    }
+    .dc-btn-add:hover {
+      background: #1d4ed8;
+    }
+    .dc-btn-danger {
+      background: rgba(220, 38, 38, 0.2);
+      border-color: rgba(239, 68, 68, 0.45);
+      color: #fca5a5;
+    }
+    .dc-btn-danger:hover {
+      background: rgba(220, 38, 38, 0.35);
+    }
+    .dc-hint {
+      font-size: 11px;
+      color: #a1a1aa;
+      line-height: 1.4;
+    }
+
+    /* Click Dots */
+    .dc-dot {
+      position: fixed;
+      border-radius: 50%;
+      background: rgba(59, 130, 246, 0.85);
+      border: 2px solid #ffffff;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+      transform: translate(-50%, -50%);
+      cursor: grab;
+      user-select: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #ffffff;
+      font-weight: 800;
+      text-shadow: 0 1px 2px rgba(0,0,0,0.85);
+      pointer-events: auto;
+      z-index: 2147483646;
+    }
+    .dc-dot:active {
+      cursor: grabbing;
+    }
+    .dc-dot.grouped {
+      background: rgba(168, 85, 247, 0.88);
+      border-color: #f3e8ff;
+    }
+    .dc-dot.selected {
+      box-shadow: 0 0 0 3px #facc15, 0 4px 16px rgba(0,0,0,0.6);
+    }
+    .dc-dot-badge {
+      position: absolute;
+      top: -16px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(9, 9, 11, 0.9);
+      color: #e9d5ff;
+      border: 1px solid rgba(192, 132, 252, 0.6);
+      border-radius: 999px;
+      padding: 1px 5px;
+      font-size: 10px;
+      font-weight: 700;
+      white-space: nowrap;
+      pointer-events: none;
+    }
+
+    /* Per-Dot GUI Inspector */
+    #dc-dot-gui {
+      position: fixed;
+      width: 230px;
+      background: rgba(24, 24, 27, 0.98);
+      color: #f4f4f5;
+      border: 1px solid rgba(250, 204, 21, 0.45);
+      border-radius: 10px;
+      padding: 10px;
+      box-shadow: 0 12px 30px rgba(0,0,0,0.6);
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 12px;
+      pointer-events: auto;
+      z-index: 2147483647;
+    }
+    #dc-dot-gui.open {
+      display: flex;
+    }
+    .dc-dot-gui-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-weight: 700;
+      color: #fde047;
+      border-bottom: 1px solid rgba(255,255,255,0.08);
+      padding-bottom: 6px;
+    }
+    .dc-close-btn {
+      background: transparent;
+      border: none;
+      color: #a1a1aa;
+      font-size: 14px;
+      cursor: pointer;
+      padding: 0 4px;
+    }
+    .dc-close-btn:hover {
+      color: #fff;
+    }
+  `;
+  document.head.appendChild(style);
+
+  // --- SVG Connector Layer ---
+  const svgLayer = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svgLayer.id = 'dc-lines-svg';
+  document.body.appendChild(svgLayer);
+
+  // --- Root Container ---
+  const root = document.createElement('div');
+  root.id = 'dc-root';
+  document.body.appendChild(root);
+
+  // --- Main ON/OFF Link/Floating Button ---
+  const mainToggleBtn = document.createElement('button');
+  mainToggleBtn.id = 'dc-main-toggle';
+  mainToggleBtn.className = 'dc-pointer-events';
+  mainToggleBtn.innerHTML = `<span class="dc-status-dot"></span><span>CLICKER: OFF</span>`;
+  root.appendChild(mainToggleBtn);
+
+  // --- Floating Auto Clicker Window ---
+  const win = document.createElement('div');
+  win.id = 'dc-window';
+  win.className = 'dc-pointer-events';
+  win.innerHTML = `
+    <div id="dc-window-header">
+      <span>AUTO CLICKER</span>
+      <span style="font-size:10px;color:#a1a1aa;">DRAG</span>
+    </div>
+    <div id="dc-window-body">
+      <button id="dc-power-btn" class="dc-btn dc-btn-power">ACTIVATE CLICK: OFF</button>
+      <button id="dc-add-dot-btn" class="dc-btn dc-btn-add">+ ADD CLICK DOT</button>
+      <div class="dc-row">
+        <span class="dc-label">Default Delay / Swipe (s):</span>
+        <input id="dc-default-delay" class="dc-input" type="number" min="0.05" step="0.1" value="1.0" />
+      </div>
+      <button id="dc-clear-dots-btn" class="dc-btn dc-btn-danger">CLEAR ALL DOTS</button>
+      <div class="dc-hint">
+        • Drag dots to move (dots can overlap/touch).<br>
+        • Click a dot to open its GUI (Group #, Delay/Swipe speed in sec, Dot Size).<br>
+        • Same Group # connects dots & swipes back-and-forth.<br>
+        • No Group # clicks itself when active.
+      </div>
+    </div>
+  `;
+  root.appendChild(win);
+
+  // --- Per-Dot GUI (Only shown when a dot is clicked) ---
+  const dotGui = document.createElement('div');
+  dotGui.id = 'dc-dot-gui';
+  dotGui.className = 'dc-pointer-events';
+  dotGui.innerHTML = `
+    <div class="dc-dot-gui-head">
+      <span id="dc-dot-gui-title">DOT #1</span>
+      <button id="dc-dot-gui-close" class="dc-close-btn" title="Close">&times;</button>
+    </div>
+    <div class="dc-row">
+      <span class="dc-label">Group #:</span>
+      <input id="dc-dot-group-input" class="dc-input" type="text" placeholder="e.g. 5" />
+    </div>
+    <div class="dc-row">
+      <span class="dc-label">Delay / Swipe (s):</span>
+      <input id="dc-dot-delay-input" class="dc-input" type="number" min="0.05" step="0.1" />
+    </div>
+    <div class="dc-row">
+      <span class="dc-label">Dot Size (px):</span>
+      <input id="dc-dot-size-input" class="dc-input" type="number" min="14" max="120" step="2" />
+    </div>
+    <button id="dc-dot-delete-btn" class="dc-btn dc-btn-danger">REMOVE DOT</button>
+  `;
+  root.appendChild(dotGui);
+
+  // --- DOM References ---
+  const powerBtn = document.getElementById('dc-power-btn');
+  const addDotBtn = document.getElementById('dc-add-dot-btn');
+  const defaultDelayInput = document.getElementById('dc-default-delay');
+  const clearDotsBtn = document.getElementById('dc-clear-dots-btn');
+
+  const dotGuiTitle = document.getElementById('dc-dot-gui-title');
+  const dotGuiClose = document.getElementById('dc-dot-gui-close');
+  const dotGroupInput = document.getElementById('dc-dot-group-input');
+  const dotDelayInput = document.getElementById('dc-dot-delay-input');
+  const dotSizeInput = document.getElementById('dc-dot-size-input');
+  const dotDeleteBtn = document.getElementById('dc-dot-delete-btn');
+
+  // --- Helper: Make Floating Panel Draggable ---
+  function makePanelDraggable(handleEl, targetEl) {
+    let dragging = false;
+    let offsetX = 0;
+    let offsetY = 0;
+
+    handleEl.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      dragging = true;
+      const rect = targetEl.getBoundingClientRect();
+      offsetX = e.clientX - rect.left;
+      offsetY = e.clientY - rect.top;
+      handleEl.setPointerCapture(e.pointerId);
+      e.preventDefault();
+    });
+
+    handleEl.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const x = Math.max(0, Math.min(window.innerWidth - targetEl.offsetWidth, e.clientX - offsetX));
+      const y = Math.max(0, Math.min(window.innerHeight - targetEl.offsetHeight, e.clientY - offsetY));
+      targetEl.style.left = `${x}px`;
+      targetEl.style.top = `${y}px`;
+      targetEl.style.right = 'auto';
+    });
+
+    const stopDrag = () => {
+      dragging = false;
+    };
+    handleEl.addEventListener('pointerup', stopDrag);
+    handleEl.addEventListener('pointercancel', stopDrag);
+  }
+
+  makePanelDraggable(document.getElementById('dc-window-header'), win);
+
+  // --- Helper: Simulate Real-Like Click at Screen Coordinates ---
+  function triggerClickAt(x, y) {
+    // Temporarily hide our overlay elements so elementFromPoint hits the page underneath
+    const prevRootDisplay = root.style.display;
+    const prevSvgDisplay = svgLayer.style.display;
+    root.style.display = 'none';
+    svgLayer.style.display = 'none';
+    const target = document.elementFromPoint(x, y) || document.body;
+    root.style.display = prevRootDisplay;
+    svgLayer.style.display = prevSvgDisplay;
+
+    const commonInit = {
+      bubbles: true,
+      cancelable: true,
+      view: window,
+      clientX: x,
+      clientY: y,
+      screenX: x,
+      screenY: y,
+      button: 0,
+      buttons: 1
+    };
+
+    try {
+      target.dispatchEvent(new PointerEvent('pointerover', { ...commonInit, pointerId: 1, pointerType: 'mouse' }));
+      target.dispatchEvent(new MouseEvent('mouseover', commonInit));
+      target.dispatchEvent(new PointerEvent('pointerdown', { ...commonInit, pointerId: 1, pointerType: 'mouse' }));
+      target.dispatchEvent(new MouseEvent('mousedown', commonInit));
+      if (typeof target.focus === 'function') {
+        try { target.focus({ preventScroll: true }); } catch (_) {}
+      }
+      target.dispatchEvent(new PointerEvent('pointerup', { ...commonInit, buttons: 0, pointerId: 1, pointerType: 'mouse' }));
+      target.dispatchEvent(new MouseEvent('mouseup', { ...commonInit, buttons: 0 }));
+      target.dispatchEvent(new MouseEvent('click', { ...commonInit, buttons: 0 }));
+    } catch (_) {
+      if (typeof target.click === 'function') target.click();
+    }
+  }
+
+  // --- Helper: Simulate Swipe Between Two Points Over `durationMs` ---
+  function swipeBetweenPoints(x1, y1, x2, y2, durationMs, cancelToken) {
+    return new Promise((resolve) => {
+      const startTime = performance.now();
+      const safeDuration = Math.max(50, durationMs);
+
+      const getTargetAt = (px, py) => {
+        const prevRootDisplay = root.style.display;
+        const prevSvgDisplay = svgLayer.style.display;
+        root.style.display = 'none';
+        svgLayer.style.display = 'none';
+        const el = document.elementFromPoint(px, py) || document.body;
+        root.style.display = prevRootDisplay;
+        svgLayer.style.display = prevSvgDisplay;
+        return el;
+      };
+
+      const startEl = getTargetAt(x1, y1);
+      const makeMoveEvent = (Type, px, py, buttonsVal) =>
+        new Type(Type === PointerEvent ? 'pointermove' : Type === TouchEvent ? 'touchmove' : 'mousemove', {
+          bubbles: true,
+          cancelable: true,
+          view: window,
+          clientX: px,
+          clientY: py,
+          screenX: px,
+          screenY: py,
+          button: 0,
+          buttons: buttonsVal,
+          pointerId: 1,
+          pointerType: 'mouse'
+        });
+
+      try {
+        startEl.dispatchEvent(new PointerEvent('pointerdown', {
+          bubbles: true, cancelable: true, view: window,
+          clientX: x1, clientY: y1, screenX: x1, screenY: y1,
+          button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse'
+        }));
+        startEl.dispatchEvent(new MouseEvent('mousedown', {
+          bubbles: true, cancelable: true, view: window,
+          clientX: x1, clientY: y1, screenX: x1, screenY: y1,
+          button: 0, buttons: 1
+        }));
+      } catch (_) {}
+
+      function step(now) {
+        if (!state.active || cancelToken.cancelled) {
+          resolve();
+          return;
+        }
+        const elapsed = now - startTime;
+        const t = Math.min(1, elapsed / safeDuration);
+        const curX = x1 + (x2 - x1) * t;
+        const curY = y1 + (y2 - y1) * t;
+        const curEl = getTargetAt(curX, curY);
+
+        try {
+          curEl.dispatchEvent(makeMoveEvent(PointerEvent, curX, curY, 1));
+          curEl.dispatchEvent(makeMoveEvent(MouseEvent, curX, curY, 1));
+        } catch (_) {}
+
+        if (t < 1) {
+          requestAnimationFrame(step);
+        } else {
+          const endEl = getTargetAt(x2, y2);
+          try {
+            endEl.dispatchEvent(new PointerEvent('pointerup', {
+              bubbles: true, cancelable: true, view: window,
+              clientX: x2, clientY: y2, screenX: x2, screenY: y2,
+              button: 0, buttons: 0, pointerId: 1, pointerType: 'mouse'
+            }));
+            endEl.dispatchEvent(new MouseEvent('mouseup', {
+              bubbles: true, cancelable: true, view: window,
+              clientX: x2, clientY: y2, screenX: x2, screenY: y2,
+              button: 0, buttons: 0
+            }));
+          } catch (_) {}
+          resolve();
+        }
+      }
+
+      requestAnimationFrame(step);
+    });
+  }
+
+  // --- Visual Connection Lines Between Grouped Dots ---
+  function renderConnections() {
+    while (svgLayer.firstChild) {
+      svgLayer.removeChild(svgLayer.firstChild);
+    }
+
+    const groups = new Map();
+    for (const dot of state.dots) {
+      const g = (dot.group || '').trim();
+      if (!g) continue;
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(dot);
+    }
+
+    groups.forEach((groupDots, groupName) => {
+      if (groupDots.length < 2) return;
+      for (let i = 0; i < groupDots.length - 1; i++) {
+        const a = groupDots[i];
+        const b = groupDots[i + 1];
+        const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        line.setAttribute('x1', a.x);
+        line.setAttribute('y1', a.y);
+        line.setAttribute('x2', b.x);
+        line.setAttribute('y2', b.y);
+        line.setAttribute('stroke', '#c084fc');
+        line.setAttribute('stroke-width', '2.5');
+        line.setAttribute('stroke-dasharray', '6 4');
+        line.setAttribute('opacity', '0.9');
+        svgLayer.appendChild(line);
+      }
+
+      // Label at midpoint
+      const first = groupDots[0];
+      const last = groupDots[groupDots.length - 1];
+      const midX = (first.x + last.x) / 2;
+      const midY = (first.y + last.y) / 2 - 8;
+
+      const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      text.setAttribute('x', midX);
+      text.setAttribute('y', midY);
+      text.setAttribute('fill', '#e9d5ff');
+      text.setAttribute('font-size', '11');
+      text.setAttribute('font-weight', '700');
+      text.setAttribute('text-anchor', 'middle');
+      text.textContent = `G:${groupName}`;
+      svgLayer.appendChild(text);
+    });
+  }
+
+  // --- Update Dot Visuals ---
+  function updateDotVisual(dot) {
+    dot.el.style.left = `${dot.x}px`;
+    dot.el.style.top = `${dot.y}px`;
+    dot.el.style.width = `${dot.size}px`;
+    dot.el.style.height = `${dot.size}px`;
+    dot.el.style.fontSize = `${Math.max(10, Math.round(dot.size * 0.42))}px`;
+    dot.el.textContent = String(dot.index);
+
+    const hasGroup = Boolean((dot.group || '').trim());
+    dot.el.classList.toggle('grouped', hasGroup);
+    dot.el.classList.toggle('selected', state.activeInspectorDotId === dot.id);
+
+    if (hasGroup) {
+      const badge = document.createElement('span');
+      badge.className = 'dc-dot-badge';
+      badge.textContent = `G:${dot.group.trim()}`;
+      dot.el.appendChild(badge);
+    }
+  }
+
+  // --- Open Per-Dot GUI ---
+  function openDotInspector(dot) {
+    state.activeInspectorDotId = dot.id;
+    state.dots.forEach(updateDotVisual);
+
+    dotGuiTitle.textContent = `DOT #${dot.index}`;
+    dotGroupInput.value = dot.group || '';
+    dotDelayInput.value = dot.delaySec;
+    dotSizeInput.value = dot.size;
+
+    const guiWidth = 230;
+    const guiHeight = 195;
+    const left = Math.max(8, Math.min(window.innerWidth - guiWidth - 8, dot.x + dot.size / 2 + 10));
+    const top = Math.max(8, Math.min(window.innerHeight - guiHeight - 8, dot.y - guiHeight / 2));
+
+    dotGui.style.left = `${left}px`;
+    dotGui.style.top = `${top}px`;
+    dotGui.classList.add('open');
+  }
+
+  function closeDotInspector() {
+    state.activeInspectorDotId = null;
+    dotGui.classList.remove('open');
+    state.dots.forEach(updateDotVisual);
+  }
+
+  // --- Create a Draggable Click Dot ---
+  function addClickDot() {
+    const idx = state.nextIndex++;
+    const defaultDelay = parseFloat(defaultDelayInput.value) || 1.0;
+    const spreadOffset = ((idx - 1) % 6) * 28;
+    const dot = {
+      id: `dot_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      index: idx,
+      x: Math.min(window.innerWidth - 80, 140 + spreadOffset),
+      y: Math.min(window.innerHeight - 80, 160 + spreadOffset),
+      size: 34,
+      group: '',
+      delaySec: defaultDelay,
+      el: document.createElement('div')
+    };
+
+    dot.el.className = 'dc-dot';
+    root.appendChild(dot.el);
+    updateDotVisual(dot);
+
+    let isDragging = false;
+    let movedDistance = 0;
+    let startX = 0;
+    let startY = 0;
+    let grabOffsetX = 0;
+    let grabOffsetY = 0;
+
+    dot.el.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      isDragging = true;
+      movedDistance = 0;
+      startX = e.clientX;
+      startY = e.clientY;
+      grabOffsetX = e.clientX - dot.x;
+      grabOffsetY = e.clientY - dot.y;
+      dot.el.setPointerCapture(e.pointerId);
+      e.preventDefault();
+      e.stopPropagation();
+    });
+
+    dot.el.addEventListener('pointermove', (e) => {
+      if (!isDragging) return;
+      movedDistance = Math.hypot(e.clientX - startX, e.clientY - startY);
+      // Allow dots to move freely anywhere (including overlapping/touching other dots)
+      dot.x = Math.max(0, Math.min(window.innerWidth, e.clientX - grabOffsetX));
+      dot.y = Math.max(0, Math.min(window.innerHeight, e.clientY - grabOffsetY));
+      updateDotVisual(dot);
+      renderConnections();
+    });
+
+    const onPointerFinish = (e) => {
+      if (!isDragging) return;
+      isDragging = false;
+      try { dot.el.releasePointerCapture(e.pointerId); } catch (_) {}
+      // Treat as a click if pointer barely moved
+      if (movedDistance < 6) {
+        openDotInspector(dot);
+      }
+    };
+
+    dot.el.addEventListener('pointerup', onPointerFinish);
+    dot.el.addEventListener('pointercancel', onPointerFinish);
+
+    state.dots.push(dot);
+    renderConnections();
+    restartAutomationIfRunning();
+  }
+
+  // --- Automation Engine: Ungrouped Self-Clicks + Group Back-and-Forth Swipes ---
+  function stopAutomation() {
+    state.active = false;
+    powerBtn.classList.remove('running');
+    powerBtn.textContent = 'ACTIVATE CLICK: OFF';
+    mainToggleBtn.classList.remove('is-on');
+    mainToggleBtn.lastElementChild.textContent = 'CLICKER: OFF';
+
+    if (state.runnerTimer) {
+      clearTimeout(state.runnerTimer);
+      state.runnerTimer = null;
+    }
+
+    Object.values(state.groupSwipeState).forEach((entry) => {
+      if (entry) entry.cancelled = true;
+    });
+    state.groupSwipeState = {};
+  }
+
+  function startUngroupedLoop(dot) {
+    const tick = () => {
+      if (!state.active) return;
+      const stillExists = state.dots.some((d) => d.id === dot.id && !(d.group || '').trim());
+      if (!stillExists) return;
+
+      triggerClickAt(dot.x, dot.y);
+      const delayMs = Math.max(50, (parseFloat(dot.delaySec) || 1) * 1000);
+      setTimeout(tick, delayMs);
+    };
+
+    const initialMs = Math.max(50, (parseFloat(dot.delaySec) || 1) * 1000);
+    setTimeout(tick, initialMs);
+  }
+
+  async function runGroupBackAndForth(groupKey, token) {
+    let forward = true;
+
+    while (state.active && !token.cancelled) {
+      const groupDots = state.dots.filter((d) => (d.group || '').trim() === groupKey);
+      if (groupDots.length < 2) {
+        await new Promise((r) => setTimeout(r, 250));
+        continue;
+      }
+
+      // Build ordered path forward or backward through the group
+      const ordered = forward ? [...groupDots] : [...groupDots].reverse();
+
+      for (let i = 0; i < ordered.length - 1; i++) {
+        if (!state.active || token.cancelled) return;
+        const a = ordered[i];
+        const b = ordered[i + 1];
+        const swipeSec = parseFloat(a.delaySec) || parseFloat(b.delaySec) || parseFloat(defaultDelayInput.value) || 1;
+        const durationMs = Math.max(50, swipeSec * 1000);
+
+        // Swipe from point A to point B over `swipeSec` seconds
+        await swipeBetweenPoints(a.x, a.y, b.x, b.y, durationMs, token);
+      }
+
+      // Flip direction for back-and-forth motion
+      forward = !forward;
+    }
+  }
+
+  function startAutomation() {
+    stopAutomation();
+    state.active = true;
+    powerBtn.classList.add('running');
+    powerBtn.textContent = 'ACTIVATE CLICK: ON';
+    mainToggleBtn.classList.add('is-on');
+    mainToggleBtn.lastElementChild.textContent = 'CLICKER: ON';
+
+    // 1. Dots with NO group click themselves
+    const ungroupedDots = state.dots.filter((d) => !(d.group || '').trim());
+    ungroupedDots.forEach((dot) => startUngroupedLoop(dot));
+
+    // 2. Dots sharing a Group # connect and swipe back-and-forth
+    const groupedMap = new Map();
+    for (const dot of state.dots) {
+      const g = (dot.group || '').trim();
+      if (!g) continue;
+      if (!groupedMap.has(g)) groupedMap.set(g, []);
+      groupedMap.get(g).push(dot);
+    }
+
+    groupedMap.forEach((_dots, groupKey) => {
+      const token = { cancelled: false };
+      state.groupSwipeState[groupKey] = token;
+      runGroupBackAndForth(groupKey, token);
+    });
+  }
+
+  function restartAutomationIfRunning() {
+    if (state.active) {
+      startAutomation();
+    }
+  }
+
+  // --- Event Listeners ---
+  mainToggleBtn.addEventListener('click', () => {
+    state.panelOpen = !state.panelOpen;
+    win.classList.toggle('open', state.panelOpen);
+    if (!state.panelOpen) {
+      closeDotInspector();
+    }
+  });
+
+  powerBtn.addEventListener('click', () => {
+    if (state.active) {
+      stopAutomation();
+    } else {
+      startAutomation();
+    }
+  });
+
+  addDotBtn.addEventListener('click', () => {
+    addClickDot();
+  });
+
+  clearDotsBtn.addEventListener('click', () => {
+    stopAutomation();
+    closeDotInspector();
+    state.dots.forEach((d) => d.el.remove());
+    state.dots = [];
+    state.nextIndex = 1;
+    renderConnections();
+  });
+
+  dotGuiClose.addEventListener('click', closeDotInspector);
+
+  dotGroupInput.addEventListener('input', () => {
+    const dot = state.dots.find((d) => d.id === state.activeInspectorDotId);
+    if (!dot) return;
+    dot.group = dotGroupInput.value.trim();
+    updateDotVisual(dot);
+    renderConnections();
+    restartAutomationIfRunning();
+  });
+
+  dotDelayInput.addEventListener('input', () => {
+    const dot = state.dots.find((d) => d.id === state.activeInspectorDotId);
+    if (!dot) return;
+    const val = parseFloat(dotDelayInput.value);
+    if (!Number.isNaN(val) && val > 0) {
+      dot.delaySec = val;
+      restartAutomationIfRunning();
+    }
+  });
+
+  dotSizeInput.addEventListener('input', () => {
+    const dot = state.dots.find((d) => d.id === state.activeInspectorDotId);
+    if (!dot) return;
+    const val = parseInt(dotSizeInput.value, 10);
+    if (!Number.isNaN(val) && val >= 14 && val <= 120) {
+      dot.size = val;
+      updateDotVisual(dot);
+    }
+  });
+
+  dotDeleteBtn.addEventListener('click', () => {
+    const idx = state.dots.findIndex((d) => d.id === state.activeInspectorDotId);
+    if (idx === -1) return;
+    const [removed] = state.dots.splice(idx, 1);
+    removed.el.remove();
+    closeDotInspector();
+    renderConnections();
+    restartAutomationIfRunning();
+  });
+
+  window.addEventListener('resize', renderConnections);
+})();
+          
